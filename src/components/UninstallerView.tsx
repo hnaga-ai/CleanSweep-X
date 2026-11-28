@@ -139,7 +139,9 @@ export function UninstallerView({
         {tab === "uninstaller" ? (
           activeApps.length === 0 ? (
             <div className="p-12 text-center text-sm text-slate-400">
-              No matching applications found.
+              {apps.length === 0
+                ? "No macOS applications loaded yet. Use Connect iMac → Terminal Snapshot, Hermes-Agent Sync, or run CleanSweep X locally on your iMac."
+                : "No matching applications found."}
             </div>
           ) : (
             <div className="divide-y divide-white/[0.06]">

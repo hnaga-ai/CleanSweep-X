@@ -336,7 +336,7 @@ export function SpaceLensDiskChart({
                 : "text-slate-400 hover:text-white"
             }`}
           >
-            512 GB SSD
+            {formatBytes(state.totalCapacityBytes, 0)} Total
           </button>
         </div>
       </div>

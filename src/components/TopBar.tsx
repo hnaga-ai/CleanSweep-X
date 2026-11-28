@@ -1,4 +1,4 @@
-import { Bot, RotateCcw } from "lucide-react";
+import { Bot, Laptop } from "lucide-react";
 import type { AiEngine, HermesStatus, ModuleId } from "../types/system";
 
 interface TopBarProps {
@@ -8,7 +8,7 @@ interface TopBarProps {
   activeEngine: AiEngine;
   hermesStatus: HermesStatus;
   onToggleAi: () => void;
-  onResetSnapshot: () => void;
+  onOpenConnect: () => void;
 }
 
 const MODULE_TITLES: Record<ModuleId, string> = {
@@ -26,7 +26,7 @@ export function TopBar({
   activeEngine,
   hermesStatus,
   onToggleAi,
-  onResetSnapshot,
+  onOpenConnect,
 }: TopBarProps) {
   const engineLabel =
     activeEngine === "hermes"
@@ -52,11 +52,11 @@ export function TopBar({
       <div className="flex items-center gap-3 shrink-0">
         <button
           type="button"
-          onClick={onResetSnapshot}
+          onClick={onOpenConnect}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-          <span>Restore Snapshot</span>
+          <Laptop className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Connect iMac</span>
         </button>
 
         <button

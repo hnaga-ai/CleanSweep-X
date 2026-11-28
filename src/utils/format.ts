@@ -36,6 +36,16 @@ export function computeDiskMetrics(state: MacSystemState): {
   reclaimableBytes: number;
   usedPercent: number;
 } {
+  if (state.sourceMode === "unconnected" || state.totalCapacityBytes <= 0) {
+    return {
+      totalBytes: 0,
+      usedBytes: 0,
+      freeBytes: 0,
+      reclaimableBytes: 0,
+      usedPercent: 0,
+    };
+  }
+
   const activeJunk = state.junkItems
     .filter((i) => !i.cleaned)
     .reduce((sum, i) => sum + i.sizeBytes, 0);
@@ -64,10 +74,18 @@ export function computeDiskMetrics(state: MacSystemState): {
 
   const activeSpaceLens = computeNodeBytes(state.spaceLensRoot);
 
-  const usedBytes = Math.min(
-    state.totalCapacityBytes - 12 * GB,
-    state.baseSystemUsedBytes + activeSpaceLens + activeJunk + activePrivacy,
-  );
+  let usedBytes: number;
+  if (typeof state.reportedUsedBytes === "number" && state.reportedUsedBytes > 0) {
+    usedBytes = Math.max(0, state.reportedUsedBytes - state.reclaimedBytes);
+  } else if (state.sourceMode === "browser-folder") {
+    usedBytes = activeSpaceLens;
+  } else {
+    usedBytes = Math.min(
+      state.totalCapacityBytes,
+      state.baseSystemUsedBytes + activeSpaceLens + activeJunk + activePrivacy,
+    );
+  }
+
   const freeBytes = Math.max(0, state.totalCapacityBytes - usedBytes);
   const reclaimableBytes =
     activeJunk +
@@ -77,19 +95,26 @@ export function computeDiskMetrics(state: MacSystemState): {
       .reduce((s, f) => s + f.sizeBytes, 0) +
     Math.round(activeApps * 0.14);
 
+  const usedPercent =
+    state.totalCapacityBytes > 0
+      ? Math.min(100, Math.round((usedBytes / state.totalCapacityBytes) * 100))
+      : 0;
+
   return {
     totalBytes: state.totalCapacityBytes,
     usedBytes,
     freeBytes,
     reclaimableBytes,
-    usedPercent: Math.round((usedBytes / state.totalCapacityBytes) * 100),
+    usedPercent,
   };
 }
 
 export function buildMacSnapshotSummary(state: MacSystemState) {
   const metrics = computeDiskMetrics(state);
   return {
+    sourceMode: state.sourceMode,
     device: `${state.deviceName} · ${state.chip} · ${state.osVersion}`,
+    username: state.username,
     disk: {
       total: formatBytes(metrics.totalBytes),
       used: formatBytes(metrics.usedBytes),
@@ -109,6 +134,7 @@ export function buildMacSnapshotSummary(state: MacSystemState) {
       })),
     finderFiles: state.finderFiles
       .filter((f) => !f.cleaned)
+      .slice(0, 40)
       .map((f) => ({
         id: f.id,
         name: f.name,

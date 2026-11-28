@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { createInitialMacState } from "./data/macSnapshot";
 import type {
   AiEngine,
   AiExplanation,
   AiRecommendationPlan,
   ChatMessage,
+  EnvironmentInfo,
   HermesStatus,
   JunkCategory,
   MacSystemState,
@@ -16,8 +16,20 @@ import {
   computeNodeBytes,
   formatBytes,
 } from "./utils/format";
+import {
+  buildMacStateFromSnapshotJson,
+  createEmptyMacState,
+  deleteBrowserHandles,
+  generateRealCleanupScript,
+  hasBrowserHandle,
+  scanRealFolderFromFileList,
+  scanRealFolderWithPicker,
+  type RawMacSnapshotJson,
+} from "./utils/localFolderScanner";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import { ConnectMacView } from "./components/ConnectMacView";
+import { CleanupScriptModal } from "./components/CleanupScriptModal";
 import { SmartScanView } from "./components/SmartScanView";
 import { SpaceLensView } from "./components/SpaceLensView";
 import { FileFinderView } from "./components/FileFinderView";
@@ -25,26 +37,6 @@ import { UninstallerView } from "./components/UninstallerView";
 import { PrivacyView } from "./components/PrivacyView";
 import { AiAdvisorDrawer } from "./components/AiAdvisorDrawer";
 import { ToastBanner } from "./components/ToastBanner";
-
-const STORAGE_KEY = "cleansweep_x_state_v1";
-
-function loadInitialState(): MacSystemState {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as MacSystemState;
-      if (parsed && parsed.spaceLensRoot && Array.isArray(parsed.junkItems)) {
-        return {
-          ...parsed,
-          scanStatus: parsed.scanStatus === "scanning" ? "idle" : parsed.scanStatus,
-        };
-      }
-    }
-  } catch {
-    // Fallback to clean snapshot
-  }
-  return createInitialMacState();
-}
 
 function toggleNodeSelected(node: StorageNode, targetId: string): StorageNode {
   if (node.id === targetId && !node.protectedSystem) {
@@ -57,45 +49,76 @@ function toggleNodeSelected(node: StorageNode, targetId: string): StorageNode {
   };
 }
 
-function cleanSelectedTreeNodes(node: StorageNode): {
-  node: StorageNode;
-  reclaimed: number;
-} {
-  if (node.cleaned) return { node, reclaimed: 0 };
+function collectSelectedTreeNodes(
+  node: StorageNode,
+  out: Array<{ id: string; path: string; bytes: number }> = [],
+): Array<{ id: string; path: string; bytes: number }> {
+  if (node.cleaned) return out;
   if (node.selected && !node.protectedSystem) {
-    const bytes = computeNodeBytes(node);
+    out.push({ id: node.id, path: node.path, bytes: computeNodeBytes(node) });
+    return out;
+  }
+  if (node.children) {
+    for (const c of node.children) {
+      collectSelectedTreeNodes(c, out);
+    }
+  }
+  return out;
+}
+
+function markTreeIdsCleaned(
+  node: StorageNode,
+  cleanedIds: Set<string>,
+): { node: StorageNode; reclaimed: number } {
+  if (node.cleaned) return { node, reclaimed: 0 };
+  if (cleanedIds.has(node.id) && !node.protectedSystem) {
     return {
       node: { ...node, cleaned: true, selected: false },
-      reclaimed: bytes,
+      reclaimed: computeNodeBytes(node),
     };
   }
   if (!node.children) return { node, reclaimed: 0 };
-
-  let totalReclaimed = 0;
-  const nextChildren = node.children.map((child) => {
-    const res = cleanSelectedTreeNodes(child);
-    totalReclaimed += res.reclaimed;
+  let total = 0;
+  const children = node.children.map((c) => {
+    const res = markTreeIdsCleaned(c, cleanedIds);
+    total += res.reclaimed;
     return res.node;
   });
-
-  return {
-    node: { ...node, children: nextChildren },
-    reclaimed: totalReclaimed,
-  };
+  return { node: { ...node, children }, reclaimed: total };
 }
 
 function nowTimeLabel(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+interface PendingCleanupModal {
+  title: string;
+  summary: string;
+  scriptText: string;
+  applyCleanup: () => void;
+}
+
 export default function App() {
-  const [macState, setMacState] = useState<MacSystemState>(loadInitialState);
-  const [activeModule, setActiveModule] = useState<ModuleId>("smart-scan");
+  const [macState, setMacState] = useState<MacSystemState>(createEmptyMacState);
+  const [activeModule, setActiveModule] = useState<ModuleId>("space-lens");
+  const [showConnectView, setShowConnectView] = useState<boolean>(true);
+  const [scanBusy, setScanBusy] = useState<boolean>(false);
+  const [scanLabel, setScanLabel] = useState<string>("");
+  const [scanError, setScanError] = useState<string | null>(null);
+
+  const [envInfo, setEnvInfo] = useState<EnvironmentInfo>({
+    platform: "linux",
+    isNativeMac: false,
+    hostname: null,
+    hermesConfigured: false,
+  });
+
   const [aiOpen, setAiOpen] = useState<boolean>(false);
   const [activeEngine, setActiveEngine] = useState<AiEngine>("gemini");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [aiBusy, setAiBusy] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [pendingScriptModal, setPendingScriptModal] = useState<PendingCleanupModal | null>(null);
 
   const [hermesStatus, setHermesStatus] = useState<HermesStatus>({
     configured: false,
@@ -113,21 +136,13 @@ export default function App() {
     error?: string;
   } | null>(null);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(macState));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [macState]);
-
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 4000);
+    const t = window.setTimeout(() => setToast(null), 4500);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -149,19 +164,222 @@ export default function App() {
     }
   }, []);
 
+  const handleScanNativeMac = useCallback(async () => {
+    setScanBusy(true);
+    setScanError(null);
+    setScanLabel("Inspecting local macOS hardware, caches, apps, and LaunchAgents...");
+    try {
+      const res = await fetch("/api/mac/scan");
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Native macOS scan failed.");
+      }
+      const nextState = buildMacStateFromSnapshotJson(data as RawMacSnapshotJson, "native-mac");
+      setMacState(nextState);
+      setShowConnectView(false);
+      setActiveModule("smart-scan");
+      showToast(`Connected to real Mac: ${nextState.deviceName}`);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : "Failed to scan local Mac.");
+    } finally {
+      setScanBusy(false);
+      setScanLabel("");
+    }
+  }, [showToast]);
+
   useEffect(() => {
     refreshHermesStatus();
-  }, [refreshHermesStatus]);
+    fetch("/api/system/environment")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: EnvironmentInfo | null) => {
+        if (data) {
+          setEnvInfo(data);
+          if (data.isNativeMac) {
+            handleScanNativeMac();
+          }
+        }
+      })
+      .catch(() => {
+        // Keep default browser cloud environment
+      });
+  }, [refreshHermesStatus, handleScanNativeMac]);
+
+  // Connection Handlers
+  const handleScanBrowserPicker = useCallback(async () => {
+    setScanBusy(true);
+    setScanError(null);
+    setScanLabel("Waiting for folder selection...");
+    try {
+      const nextState = await scanRealFolderWithPicker((count, p) => {
+        setScanLabel(`Scanned ${count.toLocaleString()} real files (${p})...`);
+      });
+      setMacState(nextState);
+      setShowConnectView(false);
+      setActiveModule("space-lens");
+      showToast(`Scanned real folder: ${nextState.spaceLensRoot.name}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Folder scan failed.";
+      if (msg.toLowerCase().includes("sub frame") || msg.toLowerCase().includes("security") || msg.toLowerCase().includes("cross origin")) {
+        setScanError(
+          "Your browser blocked direct folder picker inside the preview iframe. Click 'Safari / Fallback Picker' right next to it, or open the app URL in a standalone browser tab.",
+        );
+      } else {
+        setScanError(msg);
+      }
+    } finally {
+      setScanBusy(false);
+      setScanLabel("");
+    }
+  }, [showToast]);
+
+  const handleScanFileList = useCallback(
+    async (files: FileList) => {
+      setScanBusy(true);
+      setScanError(null);
+      setScanLabel(`Analyzing ${files.length.toLocaleString()} real files & computing duplicate hashes...`);
+      try {
+        const nextState = await scanRealFolderFromFileList(files);
+        setMacState(nextState);
+        setShowConnectView(false);
+        setActiveModule("space-lens");
+        showToast(`Loaded ${files.length.toLocaleString()} real files from ${nextState.spaceLensRoot.name}`);
+      } catch (err) {
+        setScanError(err instanceof Error ? err.message : "Failed to read selected folder.");
+      } finally {
+        setScanBusy(false);
+        setScanLabel("");
+      }
+    },
+    [showToast],
+  );
+
+  const handleImportSnapshotJson = useCallback(
+    (raw: RawMacSnapshotJson) => {
+      const nextState = buildMacStateFromSnapshotJson(raw, "mac-snapshot");
+      setMacState(nextState);
+      setShowConnectView(false);
+      setActiveModule("smart-scan");
+      showToast(`Loaded real iMac data for ${nextState.deviceName} (${nextState.username})`);
+    },
+    [showToast],
+  );
+
+  const handleScanViaHermes = useCallback(async () => {
+    setScanBusy(true);
+    setScanError(null);
+    setScanLabel("Asking Hermes-Agent to inspect your iMac disk, caches, and apps...");
+    try {
+      const res = await fetch("/api/hermes/scan-mac", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Hermes-Agent Mac scan failed.");
+      }
+      const nextState = buildMacStateFromSnapshotJson(data as RawMacSnapshotJson, "hermes-live");
+      setMacState(nextState);
+      setShowConnectView(false);
+      setActiveModule("smart-scan");
+      showToast(`Synced live iMac via Hermes-Agent (${nextState.deviceName})`);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : "Failed to sync via Hermes-Agent.");
+    } finally {
+      setScanBusy(false);
+      setScanLabel("");
+    }
+  }, [showToast]);
+
+  // Unified Real Cleanup Executor (Native Mac -> Browser FileSystem -> Terminal Script / Hermes)
+  const executeRealCleanup = useCallback(
+    async (opts: {
+      title: string;
+      ids: string[];
+      paths: string[];
+      bytesEstimate: number;
+      applyLocalState: (succeededIds?: Set<string>) => void;
+    }) => {
+      const { title, ids, paths, bytesEstimate, applyLocalState } = opts;
+
+      // 1. Native macOS local execution
+      if (macState.sourceMode === "native-mac") {
+        try {
+          const res = await fetch("/api/mac/clean", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ paths }),
+          });
+          const data = (await res.json()) as {
+            removed: string[];
+            failed: Array<{ path: string; error: string }>;
+          };
+          if (!res.ok) {
+            throw new Error((data as unknown as { error?: string }).error || "Native cleanup failed.");
+          }
+          const removedSet = new Set(data.removed);
+          const succeededIds = new Set(
+            ids.filter((_, idx) => removedSet.has(paths[idx])),
+          );
+          applyLocalState(succeededIds);
+          showToast(
+            `Removed ${data.removed.length} items from iMac (${formatBytes(bytesEstimate)} freed)`,
+          );
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Cleanup failed.");
+        }
+        return;
+      }
+
+      // 2. Real Browser FileSystem deletion (when handles exist from showDirectoryPicker)
+      if (
+        macState.sourceMode === "browser-folder" &&
+        ids.length > 0 &&
+        ids.every((id) => hasBrowserHandle(id))
+      ) {
+        const res = await deleteBrowserHandles(ids);
+        if (res.deletedIds.length > 0) {
+          applyLocalState(new Set(res.deletedIds));
+          showToast(
+            `Deleted ${res.deletedIds.length} real file${res.deletedIds.length > 1 ? "s" : ""} from disk`,
+          );
+        } else {
+          showToast(res.failed[0]?.error || "Could not delete selected files.");
+        }
+        return;
+      }
+
+      // 3. Real Terminal Script / Hermes-Agent execution for mac-snapshot, hermes-live, or read-only folder picker
+      const scriptText = generateRealCleanupScript(paths, []);
+      setPendingScriptModal({
+        title,
+        summary: `Prepared real zsh cleanup commands for ${paths.length} selected path${
+          paths.length > 1 ? "s" : ""
+        } (~${formatBytes(bytesEstimate)}). Run this script in your iMac Terminal or send it to your connected Hermes-Agent.`,
+        scriptText,
+        applyCleanup: () => {
+          applyLocalState();
+          setPendingScriptModal(null);
+          showToast(`Marked ${paths.length} items cleaned (~${formatBytes(bytesEstimate)})`);
+        },
+      });
+    },
+    [macState.sourceMode, showToast],
+  );
 
   // Smart Scan Handlers
   const handleStartScan = useCallback(() => {
+    if (macState.sourceMode === "unconnected") {
+      setShowConnectView(true);
+      return;
+    }
+    if (macState.sourceMode === "native-mac") {
+      handleScanNativeMac();
+      return;
+    }
     setMacState((prev) => ({ ...prev, scanStatus: "scanning" }));
-  }, []);
+  }, [macState.sourceMode, handleScanNativeMac]);
 
   const handleCompleteScan = useCallback(() => {
     setMacState((prev) => ({
       ...prev,
-      scanStatus: "review",
+      scanStatus: prev.junkItems.some((i) => !i.cleaned) ? "review" : "cleaned",
       lastScanTimestamp: new Date().toISOString(),
     }));
   }, []);
@@ -192,29 +410,38 @@ export default function App() {
   );
 
   const handleCleanSelectedJunk = useCallback(() => {
-    let freed = 0;
-    let count = 0;
-    setMacState((prev) => {
-      const nextJunk = prev.junkItems.map((item) => {
-        if (!item.cleaned && item.selected) {
-          freed += item.sizeBytes;
-          count += 1;
-          return { ...item, cleaned: true, selected: false };
-        }
-        return item;
-      });
-      const anyLeft = nextJunk.some((i) => !i.cleaned);
-      return {
-        ...prev,
-        junkItems: nextJunk,
-        reclaimedBytes: prev.reclaimedBytes + freed,
-        scanStatus: anyLeft ? "review" : "cleaned",
-      };
+    const targets = macState.junkItems.filter((i) => !i.cleaned && i.selected);
+    if (targets.length === 0) return;
+
+    executeRealCleanup({
+      title: "Clean Real iMac System Junk",
+      ids: targets.map((t) => t.id),
+      paths: targets.map((t) => t.path),
+      bytesEstimate: targets.reduce((s, t) => s + t.sizeBytes, 0),
+      applyLocalState: (succeededIds) => {
+        let freed = 0;
+        setMacState((prev) => {
+          const nextJunk = prev.junkItems.map((item) => {
+            const shouldMark = succeededIds
+              ? succeededIds.has(item.id)
+              : !item.cleaned && item.selected;
+            if (shouldMark) {
+              freed += item.sizeBytes;
+              return { ...item, cleaned: true, selected: false };
+            }
+            return item;
+          });
+          const anyLeft = nextJunk.some((i) => !i.cleaned);
+          return {
+            ...prev,
+            junkItems: nextJunk,
+            reclaimedBytes: prev.reclaimedBytes + freed,
+            scanStatus: anyLeft ? "review" : "cleaned",
+          };
+        });
+      },
     });
-    if (count > 0) {
-      showToast(`Cleaned ${count} junk categories (${formatBytes(freed)} reclaimed)`);
-    }
-  }, [showToast]);
+  }, [macState.junkItems, executeRealCleanup]);
 
   // Space Lens Handlers
   const handleToggleSpaceNode = useCallback((id: string) => {
@@ -225,20 +452,27 @@ export default function App() {
   }, []);
 
   const handleRemoveSelectedNodes = useCallback(() => {
-    let reclaimedNow = 0;
-    setMacState((prev) => {
-      const res = cleanSelectedTreeNodes(prev.spaceLensRoot);
-      reclaimedNow = res.reclaimed;
-      return {
-        ...prev,
-        spaceLensRoot: res.node,
-        reclaimedBytes: prev.reclaimedBytes + res.reclaimed,
-      };
+    const selected = collectSelectedTreeNodes(macState.spaceLensRoot);
+    if (selected.length === 0) return;
+
+    executeRealCleanup({
+      title: "Remove Selected Folders / Files",
+      ids: selected.map((s) => s.id),
+      paths: selected.map((s) => s.path),
+      bytesEstimate: selected.reduce((sum, s) => sum + s.bytes, 0),
+      applyLocalState: (succeededIds) => {
+        const cleanSet = succeededIds ?? new Set(selected.map((s) => s.id));
+        setMacState((prev) => {
+          const res = markTreeIdsCleaned(prev.spaceLensRoot, cleanSet);
+          return {
+            ...prev,
+            spaceLensRoot: res.node,
+            reclaimedBytes: prev.reclaimedBytes + res.reclaimed,
+          };
+        });
+      },
     });
-    if (reclaimedNow > 0) {
-      showToast(`Removed selected folders (${formatBytes(reclaimedNow)} freed)`);
-    }
-  }, [showToast]);
+  }, [macState.spaceLensRoot, executeRealCleanup]);
 
   // File Finder Handlers
   const handleToggleFinderFile = useCallback((id: string) => {
@@ -266,24 +500,33 @@ export default function App() {
   }, [showToast]);
 
   const handleRemoveSelectedFiles = useCallback(() => {
-    let freed = 0;
-    let count = 0;
-    setMacState((prev) => ({
-      ...prev,
-      finderFiles: prev.finderFiles.map((f) => {
-        if (!f.cleaned && f.selected) {
-          freed += f.sizeBytes;
-          count += 1;
-          return { ...f, cleaned: true, selected: false };
-        }
-        return f;
-      }),
-      reclaimedBytes: prev.reclaimedBytes + freed,
-    }));
-    if (count > 0) {
-      showToast(`Removed ${count} file${count > 1 ? "s" : ""} (${formatBytes(freed)} freed)`);
-    }
-  }, [showToast]);
+    const targets = macState.finderFiles.filter((f) => !f.cleaned && f.selected);
+    if (targets.length === 0) return;
+
+    executeRealCleanup({
+      title: "Remove Large & Duplicate Files",
+      ids: targets.map((t) => t.id),
+      paths: targets.map((t) => t.path),
+      bytesEstimate: targets.reduce((s, t) => s + t.sizeBytes, 0),
+      applyLocalState: (succeededIds) => {
+        let freed = 0;
+        setMacState((prev) => ({
+          ...prev,
+          finderFiles: prev.finderFiles.map((f) => {
+            const shouldMark = succeededIds
+              ? succeededIds.has(f.id)
+              : !f.cleaned && f.selected;
+            if (shouldMark) {
+              freed += f.sizeBytes;
+              return { ...f, cleaned: true, selected: false };
+            }
+            return f;
+          }),
+          reclaimedBytes: prev.reclaimedBytes + freed,
+        }));
+      },
+    });
+  }, [macState.finderFiles, executeRealCleanup]);
 
   // Uninstaller & Startup Handlers
   const handleToggleAppComponent = useCallback((appId: string, componentId: string) => {
@@ -319,27 +562,38 @@ export default function App() {
   }, []);
 
   const handleUninstallSelected = useCallback(() => {
-    let freed = 0;
-    let count = 0;
-    setMacState((prev) => ({
-      ...prev,
-      installedApps: prev.installedApps.map((app) => ({
-        ...app,
-        components: app.components.map((c) => {
-          if (!c.cleaned && c.selected) {
-            freed += c.sizeBytes;
-            count += 1;
-            return { ...c, cleaned: true, selected: false };
-          }
-          return c;
-        }),
-      })),
-      reclaimedBytes: prev.reclaimedBytes + freed,
-    }));
-    if (count > 0) {
-      showToast(`Removed ${count} app components (${formatBytes(freed)} freed)`);
-    }
-  }, [showToast]);
+    const targets = macState.installedApps.flatMap((app) =>
+      app.components.filter((c) => !c.cleaned && c.selected),
+    );
+    if (targets.length === 0) return;
+
+    executeRealCleanup({
+      title: "Uninstall Selected Applications",
+      ids: targets.map((t) => t.id),
+      paths: targets.map((t) => t.path),
+      bytesEstimate: targets.reduce((s, t) => s + t.sizeBytes, 0),
+      applyLocalState: (succeededIds) => {
+        let freed = 0;
+        setMacState((prev) => ({
+          ...prev,
+          installedApps: prev.installedApps.map((app) => ({
+            ...app,
+            components: app.components.map((c) => {
+              const shouldMark = succeededIds
+                ? succeededIds.has(c.id)
+                : !c.cleaned && c.selected;
+              if (shouldMark) {
+                freed += c.sizeBytes;
+                return { ...c, cleaned: true, selected: false };
+              }
+              return c;
+            }),
+          })),
+          reclaimedBytes: prev.reclaimedBytes + freed,
+        }));
+      },
+    });
+  }, [macState.installedApps, executeRealCleanup]);
 
   const handleToggleStartupAgent = useCallback((agentId: string) => {
     setMacState((prev) => ({
@@ -382,39 +636,42 @@ export default function App() {
         ),
       })),
     }));
-    showToast("Selected browser caches only (cookies and history preserved)");
+    showToast("Selected browser caches only");
   }, [showToast]);
 
   const handleCleanSelectedPrivacy = useCallback(() => {
-    let freed = 0;
-    let count = 0;
-    setMacState((prev) => ({
-      ...prev,
-      privacySources: prev.privacySources.map((src) => ({
-        ...src,
-        items: src.items.map((item) => {
-          if (!item.cleaned && item.selected) {
-            freed += item.sizeBytes;
-            count += 1;
-            return { ...item, cleaned: true, selected: false };
-          }
-          return item;
-        }),
-      })),
-      reclaimedBytes: prev.reclaimedBytes + freed,
-    }));
-    if (count > 0) {
-      showToast(`Cleared ${count} privacy trace groups (${formatBytes(freed)} freed)`);
-    }
-  }, [showToast]);
+    const targets = macState.privacySources.flatMap((src) =>
+      src.items.filter((i) => !i.cleaned && i.selected),
+    );
+    if (targets.length === 0) return;
 
-  // Reset Demo Snapshot
-  const handleResetSnapshot = useCallback(() => {
-    setMacState(createInitialMacState());
-    setMessages([]);
-    setExplainedItem(null);
-    showToast("Restored initial Macintosh HD demo snapshot");
-  }, [showToast]);
+    executeRealCleanup({
+      title: "Clear Selected Browser Caches",
+      ids: targets.map((t) => t.id),
+      paths: targets.map((t) => t.path || t.detail),
+      bytesEstimate: targets.reduce((s, t) => s + t.sizeBytes, 0),
+      applyLocalState: (succeededIds) => {
+        let freed = 0;
+        setMacState((prev) => ({
+          ...prev,
+          privacySources: prev.privacySources.map((src) => ({
+            ...src,
+            items: src.items.map((item) => {
+              const shouldMark = succeededIds
+                ? succeededIds.has(item.id)
+                : !item.cleaned && item.selected;
+              if (shouldMark) {
+                freed += item.sizeBytes;
+                return { ...item, cleaned: true, selected: false };
+              }
+              return item;
+            }),
+          })),
+          reclaimedBytes: prev.reclaimedBytes + freed,
+        }));
+      },
+    });
+  }, [macState.privacySources, executeRealCleanup]);
 
   // AI Explain Specific Item
   const handleExplainItem = useCallback(
@@ -459,11 +716,11 @@ export default function App() {
 
   // Send Prompt to Gemini AI or Hermes-Agent
   const handleSendAiMessage = useCallback(
-    async (prompt: string) => {
+    async (prompt: string, engineOverride?: AiEngine) => {
       setAiOpen(true);
       const userMsgId = `msg-u-${Date.now()}`;
       const assistantMsgId = `msg-a-${Date.now() + 1}`;
-      const engineUsed = activeEngine;
+      const engineUsed = engineOverride ?? activeEngine;
 
       const userMsg: ChatMessage = {
         id: userMsgId,
@@ -512,7 +769,6 @@ export default function App() {
             ),
           );
         } else {
-          // Hermes-Agent Server API streaming proxy
           const historyForHermes = [
             ...messages
               .filter((m) => !m.error && m.content)
@@ -579,10 +835,8 @@ export default function App() {
                     ),
                   );
                 }
-              } catch (parseErr) {
-                if (parseErr instanceof Error && parseErr.message !== "Unexpected end of JSON input") {
-                  // Ignore non-JSON heartbeat lines
-                }
+              } catch {
+                // Ignore incomplete SSE lines
               }
             }
           }
@@ -615,6 +869,7 @@ export default function App() {
     [activeEngine, hermesStatus.models, macState, messages],
   );
 
+  // Applying Gemini Plan now selects the recommended items cleanly so user confirms real deletion/script!
   const handleApplyAiPlan = useCallback(
     (messageId: string, plan: AiRecommendationPlan) => {
       const junkSet = new Set(plan.recommendedJunkIds);
@@ -622,31 +877,28 @@ export default function App() {
       const startupSet = new Set(plan.recommendedStartupDisableIds);
       const privacySet = new Set(plan.recommendedPrivacyIds);
 
-      let freed = 0;
-      let actionsCount = 0;
+      let selectedCount = 0;
 
       setMacState((prev) => {
         const nextJunk = prev.junkItems.map((i) => {
           if (!i.cleaned && junkSet.has(i.id)) {
-            freed += i.sizeBytes;
-            actionsCount += 1;
-            return { ...i, cleaned: true, selected: false };
+            selectedCount += 1;
+            return { ...i, selected: true };
           }
           return i;
         });
 
         const nextFinder = prev.finderFiles.map((f) => {
           if (!f.cleaned && finderSet.has(f.id)) {
-            freed += f.sizeBytes;
-            actionsCount += 1;
-            return { ...f, cleaned: true, selected: false };
+            selectedCount += 1;
+            return { ...f, selected: true };
           }
           return f;
         });
 
         const nextAgents = prev.startupAgents.map((a) => {
           if (a.enabled && startupSet.has(a.id)) {
-            actionsCount += 1;
+            selectedCount += 1;
             return { ...a, enabled: false };
           }
           return a;
@@ -656,15 +908,12 @@ export default function App() {
           ...src,
           items: src.items.map((it) => {
             if (!it.cleaned && privacySet.has(it.id)) {
-              freed += it.sizeBytes;
-              actionsCount += 1;
-              return { ...it, cleaned: true, selected: false };
+              selectedCount += 1;
+              return { ...it, selected: true };
             }
             return it;
           }),
         }));
-
-        const anyJunkLeft = nextJunk.some((i) => !i.cleaned);
 
         return {
           ...prev,
@@ -672,9 +921,7 @@ export default function App() {
           finderFiles: nextFinder,
           startupAgents: nextAgents,
           privacySources: nextPrivacy,
-          reclaimedBytes: prev.reclaimedBytes + freed,
-          scanStatus:
-            prev.scanStatus === "review" && !anyJunkLeft ? "cleaned" : prev.scanStatus,
+          scanStatus: nextJunk.some((i) => !i.cleaned && i.selected) ? "review" : prev.scanStatus,
         };
       });
 
@@ -682,11 +929,7 @@ export default function App() {
         prev.map((m) => (m.id === messageId ? { ...m, planApplied: true } : m)),
       );
 
-      showToast(
-        `Applied AI plan (${actionsCount} actions${
-          freed > 0 ? ` · ${formatBytes(freed)} reclaimed` : ""
-        })`,
-      );
+      showToast(`Selected ${selectedCount} AI-recommended items for review & cleanup`);
     },
     [showToast],
   );
@@ -697,6 +940,16 @@ export default function App() {
       handleSendAiMessage(prompt);
     },
     [handleSendAiMessage],
+  );
+
+  const handleSelectModule = useCallback(
+    (mod: ModuleId) => {
+      setActiveModule(mod);
+      if (macState.sourceMode !== "unconnected") {
+        setShowConnectView(false);
+      }
+    },
+    [macState.sourceMode],
   );
 
   return (
@@ -712,76 +965,102 @@ export default function App() {
 
       <Sidebar
         activeModule={activeModule}
-        onSelectModule={setActiveModule}
+        onSelectModule={handleSelectModule}
         state={macState}
       />
 
       <div className="flex-1 min-w-0 flex flex-col relative z-10">
         <TopBar
           activeModule={activeModule}
-          deviceSummary={`${macState.deviceName} · ${macState.chip} · ${macState.osVersion}`}
+          deviceSummary={
+            macState.sourceMode === "unconnected"
+              ? "No iMac Connected"
+              : `${macState.deviceName} · ${macState.chip} · ${macState.osVersion}`
+          }
           aiOpen={aiOpen}
           activeEngine={activeEngine}
           hermesStatus={hermesStatus}
           onToggleAi={() => setAiOpen((o) => !o)}
-          onResetSnapshot={handleResetSnapshot}
+          onOpenConnect={() => setShowConnectView(true)}
         />
 
         <div className="flex-1 min-h-0 flex">
           <main className="flex-1 min-w-0 overflow-hidden">
-            {activeModule === "smart-scan" && (
-              <SmartScanView
-                state={macState}
-                onStartScan={handleStartScan}
-                onCompleteScan={handleCompleteScan}
-                onToggleJunkItem={handleToggleJunkItem}
-                onToggleCategorySelect={handleToggleCategorySelect}
-                onCleanSelectedJunk={handleCleanSelectedJunk}
-                onAskAiReview={handleOpenAndAskAi}
-                onExplainItem={handleExplainItem}
-                onNavigateModule={setActiveModule}
+            {showConnectView || macState.sourceMode === "unconnected" ? (
+              <ConnectMacView
+                env={envInfo}
+                hermesStatus={hermesStatus}
+                scanning={scanBusy}
+                scanProgressLabel={scanLabel}
+                errorMsg={scanError}
+                onScanBrowserPicker={handleScanBrowserPicker}
+                onScanFileList={handleScanFileList}
+                onImportSnapshotJson={handleImportSnapshotJson}
+                onScanNativeMac={handleScanNativeMac}
+                onScanViaHermes={handleScanViaHermes}
+                onCloseModal={
+                  macState.sourceMode !== "unconnected"
+                    ? () => setShowConnectView(false)
+                    : undefined
+                }
               />
-            )}
+            ) : (
+              <>
+                {activeModule === "smart-scan" && (
+                  <SmartScanView
+                    state={macState}
+                    onStartScan={handleStartScan}
+                    onCompleteScan={handleCompleteScan}
+                    onToggleJunkItem={handleToggleJunkItem}
+                    onToggleCategorySelect={handleToggleCategorySelect}
+                    onCleanSelectedJunk={handleCleanSelectedJunk}
+                    onAskAiReview={handleOpenAndAskAi}
+                    onExplainItem={handleExplainItem}
+                    onNavigateModule={setActiveModule}
+                  />
+                )}
 
-            {activeModule === "space-lens" && (
-              <SpaceLensView
-                state={macState}
-                onToggleSelectNode={handleToggleSpaceNode}
-                onRemoveSelectedNodes={handleRemoveSelectedNodes}
-                onExplainItem={handleExplainItem}
-              />
-            )}
+                {activeModule === "space-lens" && (
+                  <SpaceLensView
+                    state={macState}
+                    onToggleSelectNode={handleToggleSpaceNode}
+                    onRemoveSelectedNodes={handleRemoveSelectedNodes}
+                    onExplainItem={handleExplainItem}
+                  />
+                )}
 
-            {activeModule === "file-finder" && (
-              <FileFinderView
-                files={macState.finderFiles}
-                onToggleFile={handleToggleFinderFile}
-                onSmartSelectDuplicates={handleSmartSelectDuplicates}
-                onRemoveSelectedFiles={handleRemoveSelectedFiles}
-                onExplainItem={handleExplainItem}
-              />
-            )}
+                {activeModule === "file-finder" && (
+                  <FileFinderView
+                    files={macState.finderFiles}
+                    onToggleFile={handleToggleFinderFile}
+                    onSmartSelectDuplicates={handleSmartSelectDuplicates}
+                    onRemoveSelectedFiles={handleRemoveSelectedFiles}
+                    onExplainItem={handleExplainItem}
+                  />
+                )}
 
-            {activeModule === "uninstaller" && (
-              <UninstallerView
-                apps={macState.installedApps}
-                agents={macState.startupAgents}
-                onToggleAppComponent={handleToggleAppComponent}
-                onToggleWholeApp={handleToggleWholeApp}
-                onUninstallSelected={handleUninstallSelected}
-                onToggleStartupAgent={handleToggleStartupAgent}
-                onAskAiStartupAudit={handleOpenAndAskAi}
-                onExplainItem={handleExplainItem}
-              />
-            )}
+                {activeModule === "uninstaller" && (
+                  <UninstallerView
+                    apps={macState.installedApps}
+                    agents={macState.startupAgents}
+                    onToggleAppComponent={handleToggleAppComponent}
+                    onToggleWholeApp={handleToggleWholeApp}
+                    onUninstallSelected={handleUninstallSelected}
+                    onToggleStartupAgent={handleToggleStartupAgent}
+                    onAskAiStartupAudit={handleOpenAndAskAi}
+                    onExplainItem={handleExplainItem}
+                  />
+                )}
 
-            {activeModule === "privacy" && (
-              <PrivacyView
-                sources={macState.privacySources}
-                onTogglePrivacyItem={handleTogglePrivacyItem}
-                onSelectSafeCaches={handleSelectSafeCaches}
-                onCleanSelectedPrivacy={handleCleanSelectedPrivacy}
-              />
+                {activeModule === "privacy" && (
+                  <PrivacyView
+                    sources={macState.privacySources}
+                    onTogglePrivacyItem={handleTogglePrivacyItem}
+                    onSelectSafeCaches={handleSelectSafeCaches}
+                    onCleanSelectedPrivacy={handleCleanSelectedPrivacy}
+                  />
+                )}
+              </>
             )}
           </main>
 
@@ -794,13 +1073,31 @@ export default function App() {
             onRefreshHermes={refreshHermesStatus}
             messages={messages}
             isBusy={aiBusy}
-            onSendMessage={handleSendAiMessage}
+            onSendMessage={(p) => handleSendAiMessage(p)}
             onApplyPlan={handleApplyAiPlan}
             explainedItem={explainedItem}
             onDismissExplain={() => setExplainedItem(null)}
           />
         </div>
       </div>
+
+      <CleanupScriptModal
+        open={Boolean(pendingScriptModal)}
+        title={pendingScriptModal?.title ?? ""}
+        summary={pendingScriptModal?.summary ?? ""}
+        scriptText={pendingScriptModal?.scriptText ?? ""}
+        hermesReachable={hermesStatus.reachable}
+        onClose={() => setPendingScriptModal(null)}
+        onRunViaHermes={(script) => {
+          setPendingScriptModal(null);
+          setActiveEngine("hermes");
+          handleSendAiMessage(
+            `Please execute this macOS cleanup script carefully on my iMac and report what was freed:\n\n\`\`\`zsh\n${script}\n\`\`\``,
+            "hermes",
+          );
+        }}
+        onMarkCleaned={() => pendingScriptModal?.applyCleanup()}
+      />
 
       <ToastBanner message={toast} onDismiss={() => setToast(null)} />
     </div>

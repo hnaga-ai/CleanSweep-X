@@ -88,7 +88,11 @@ export function PrivacyView({
 
         {/* Itemized Traces */}
         <div className="flex-1 overflow-y-auto divide-y divide-white/[0.06]">
-          {!activeSource || activeSource.items.every((i) => i.cleaned) ? (
+          {sources.length === 0 ? (
+            <div className="p-12 text-center text-sm text-slate-400">
+              No browser caches loaded yet. Use Connect iMac → Terminal Snapshot, Hermes-Agent Sync, or run CleanSweep X locally on your iMac to inspect ~/Library/Caches.
+            </div>
+          ) : !activeSource || activeSource.items.every((i) => i.cleaned) ? (
             <div className="p-12 text-center text-sm text-slate-400">
               All traces for {activeSource?.name ?? "this source"} are clean.
             </div>

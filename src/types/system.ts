@@ -5,6 +5,13 @@ export type ModuleId =
   | "uninstaller"
   | "privacy";
 
+export type DataSourceMode =
+  | "unconnected"
+  | "browser-folder"
+  | "mac-snapshot"
+  | "hermes-live"
+  | "native-mac";
+
 export type JunkCategory =
   | "system-cache"
   | "dev-junk"
@@ -89,6 +96,7 @@ export interface PrivacyTraceItem {
   id: string;
   label: string;
   detail: string;
+  path?: string;
   count: number;
   sizeBytes: number;
   selected: boolean;
@@ -104,11 +112,14 @@ export interface PrivacySource {
 }
 
 export interface MacSystemState {
+  sourceMode: DataSourceMode;
   deviceName: string;
   chip: string;
   osVersion: string;
+  username: string;
   totalCapacityBytes: number;
   baseSystemUsedBytes: number;
+  reportedUsedBytes?: number;
   reclaimedBytes: number;
   scanStatus: "idle" | "scanning" | "review" | "cleaned";
   lastScanTimestamp: string | null;
@@ -156,4 +167,11 @@ export interface ChatMessage {
   plan?: AiRecommendationPlan;
   planApplied?: boolean;
   timestamp: string;
+}
+
+export interface EnvironmentInfo {
+  platform: string;
+  isNativeMac: boolean;
+  hostname: string | null;
+  hermesConfigured: boolean;
 }

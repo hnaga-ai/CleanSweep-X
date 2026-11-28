@@ -140,23 +140,44 @@ export function Sidebar({ activeModule, onSelectModule, state }: SidebarProps) {
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-2 text-xs font-medium text-slate-300">
             <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Macintosh HD</span>
+            <span>
+              {state.sourceMode === "browser-folder"
+                ? "Scanned Folder"
+                : "Macintosh HD"}
+            </span>
           </span>
           <span className="text-xs font-mono tabular-nums text-slate-400">
-            {metrics.usedPercent}% used
+            {state.sourceMode === "unconnected"
+              ? "Not synced"
+              : state.sourceMode === "browser-folder"
+                ? formatBytes(metrics.usedBytes, 1)
+                : `${metrics.usedPercent}% used`}
           </span>
         </div>
 
         <div className="h-2 w-full rounded-full bg-white/[0.07] overflow-hidden">
           <div
             className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-pink-500 to-rose-500 transition-all duration-300"
-            style={{ width: `${metrics.usedPercent}%` }}
+            style={{
+              width: `${state.sourceMode === "unconnected" ? 0 : metrics.usedPercent}%`,
+            }}
           />
         </div>
 
         <div className="flex items-center justify-between text-xs text-slate-400 font-mono tabular-nums">
-          <span>{formatBytes(metrics.freeBytes, 1)} free</span>
-          <span>{formatBytes(metrics.totalBytes, 0)} SSD</span>
+          {state.sourceMode === "unconnected" ? (
+            <span>Connect your iMac to inspect</span>
+          ) : state.sourceMode === "browser-folder" ? (
+            <>
+              <span>{state.spaceLensRoot.name}</span>
+              <span>Local</span>
+            </>
+          ) : (
+            <>
+              <span>{formatBytes(metrics.freeBytes, 1)} free</span>
+              <span>{formatBytes(metrics.totalBytes, 0)}</span>
+            </>
+          )}
         </div>
 
         {state.reclaimedBytes > 0 && (
