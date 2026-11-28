@@ -27,6 +27,7 @@ interface ConnectMacViewProps {
   onImportSnapshotJson: (raw: RawMacSnapshotJson) => void;
   onScanNativeMac: () => void;
   onScanViaHermes: () => void;
+  onLoadPreviewSample?: () => void;
   onCloseModal?: () => void;
 }
 
@@ -41,6 +42,7 @@ export function ConnectMacView({
   onImportSnapshotJson,
   onScanNativeMac,
   onScanViaHermes,
+  onLoadPreviewSample,
   onCloseModal,
 }: ConnectMacViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -97,19 +99,31 @@ export function ConnectMacView({
               Connect Your Real iMac
             </h1>
             <p className="text-sm text-slate-400 mt-1 max-w-2xl">
-              Demo data is disabled. Choose how you want CleanSweep X to inspect and clean your
-              actual iMac files, caches, and applications.
+              {env.isNativeMac
+                ? "Running natively on macOS. Scan your iMac directly or pick a specific folder."
+                : "In the cloud preview, CleanSweep X shows sample screens by default. Use any method below to inspect your real iMac, or install locally on your iMac to read real data automatically."}
             </p>
           </div>
-          {onCloseModal && (
-            <button
-              type="button"
-              onClick={onCloseModal}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.1] text-slate-300 border border-white/[0.08] cursor-pointer"
-            >
-              Back to Workspace
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {!env.isNativeMac && onLoadPreviewSample && (
+              <button
+                type="button"
+                onClick={onLoadPreviewSample}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.1] text-slate-300 border border-white/[0.08] cursor-pointer"
+              >
+                Load Preview Sample
+              </button>
+            )}
+            {onCloseModal && (
+              <button
+                type="button"
+                onClick={onCloseModal}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.1] text-slate-300 border border-white/[0.08] cursor-pointer"
+              >
+                Back to Workspace
+              </button>
+            )}
+          </div>
         </div>
 
         {(errorMsg || parseError) && (

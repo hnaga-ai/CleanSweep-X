@@ -16,6 +16,7 @@ import {
   computeNodeBytes,
   formatBytes,
 } from "./utils/format";
+import { createPreviewSampleState } from "./data/previewSampleState";
 import {
   buildMacStateFromSnapshotJson,
   createEmptyMacState,
@@ -99,9 +100,9 @@ interface PendingCleanupModal {
 }
 
 export default function App() {
-  const [macState, setMacState] = useState<MacSystemState>(createEmptyMacState);
-  const [activeModule, setActiveModule] = useState<ModuleId>("space-lens");
-  const [showConnectView, setShowConnectView] = useState<boolean>(true);
+  const [macState, setMacState] = useState<MacSystemState>(createPreviewSampleState);
+  const [activeModule, setActiveModule] = useState<ModuleId>("smart-scan");
+  const [showConnectView, setShowConnectView] = useState<boolean>(false);
   const [scanBusy, setScanBusy] = useState<boolean>(false);
   const [scanLabel, setScanLabel] = useState<string>("");
   const [scanError, setScanError] = useState<string | null>(null);
@@ -195,12 +196,14 @@ export default function App() {
         if (data) {
           setEnvInfo(data);
           if (data.isNativeMac) {
+            setMacState(createEmptyMacState());
+            setShowConnectView(true);
             handleScanNativeMac();
           }
         }
       })
       .catch(() => {
-        // Keep default browser cloud environment
+        // Keep preview sample in cloud browser environment
       });
   }, [refreshHermesStatus, handleScanNativeMac]);
 
@@ -297,6 +300,15 @@ export default function App() {
       applyLocalState: (succeededIds?: Set<string>) => void;
     }) => {
       const { title, ids, paths, bytesEstimate, applyLocalState } = opts;
+
+      // 0. Cloud preview sample simulation
+      if (macState.sourceMode === "demo") {
+        applyLocalState();
+        showToast(
+          `Preview cleaned ${ids.length} sample item${ids.length > 1 ? "s" : ""} (~${formatBytes(bytesEstimate)})`,
+        );
+        return;
+      }
 
       // 1. Native macOS local execution
       if (macState.sourceMode === "native-mac") {
@@ -975,7 +987,9 @@ export default function App() {
           deviceSummary={
             macState.sourceMode === "unconnected"
               ? "No iMac Connected"
-              : `${macState.deviceName} · ${macState.chip} · ${macState.osVersion}`
+              : macState.sourceMode === "demo"
+                ? "Preview Sample · Click Connect iMac for real data"
+                : `${macState.deviceName} · ${macState.chip} · ${macState.osVersion}`
           }
           aiOpen={aiOpen}
           activeEngine={activeEngine}
@@ -998,6 +1012,11 @@ export default function App() {
                 onImportSnapshotJson={handleImportSnapshotJson}
                 onScanNativeMac={handleScanNativeMac}
                 onScanViaHermes={handleScanViaHermes}
+                onLoadPreviewSample={() => {
+                  setMacState(createPreviewSampleState());
+                  setShowConnectView(false);
+                  setActiveModule("smart-scan");
+                }}
                 onCloseModal={
                   macState.sourceMode !== "unconnected"
                     ? () => setShowConnectView(false)

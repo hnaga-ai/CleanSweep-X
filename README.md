@@ -1,6 +1,8 @@
 # CleanSweep X
 
-CleanSweep X is a real macOS system cleaner and storage optimization workspace built with React, TypeScript, Tailwind CSS, D3.js, and an Express backend supporting native macOS execution, browser local folder scanning, Google Gemini AI, and Hermes-Agent Server API connectivity.
+CleanSweep X is a macOS system cleaner and storage optimization workspace built with React, TypeScript, Tailwind CSS, D3.js, and an Express backend supporting native macOS execution, browser local folder scanning, Google Gemini AI, and Hermes-Agent Server API connectivity.
+
+> **Preview vs. Local iMac Install**: When viewed in a cloud browser preview, CleanSweep X displays a clearly labeled **Preview Sample** dataset so you can explore every screen and chart immediately (and optionally connect your iMac via **Connect iMac**). When installed and run locally on your iMac (`npm run dev` or `npm start` on macOS), sample data is automatically bypassed and CleanSweep X reads and cleans your real iMac directly.
 
 ## Real Ways to Inspect & Clean Your iMac
 
@@ -38,3 +40,34 @@ Configure these in **Settings > Secrets** or `.env` (see `.env.example`):
 - `npm run build` — Build the production frontend bundle (`vite build`)
 - `npm start` — Run the production server (`node server.ts`)
 - `npm run lint` — Type-check the TypeScript codebase (`tsc --noEmit`)
+
+## How to Update
+
+If you are running CleanSweep X locally on your iMac and want to update to a newer version:
+
+1. **Pull or download the latest changes** (your `.env` file stays untouched):
+   ```bash
+   git pull origin main
+   ```
+   *(If you downloaded the project as a ZIP instead of using Git, replace the project files while keeping your existing `.env` file.)*
+
+2. **Install any updated dependencies**:
+   ```bash
+   npm install
+   ```
+
+3. **Verify TypeScript and rebuild the production bundle**:
+   ```bash
+   npm run lint && npm run build
+   ```
+
+4. **Restart the server**:
+   ```bash
+   npm run dev
+   ```
+   *(Or `npm start` for production mode.)*
+
+5. **Refresh your iMac scan**:
+   - In **Native macOS Mode**, the updated app automatically rescans your iMac on load.
+   - If you use **Terminal Snapshot** or **Browser Local Folder**, click **Connect iMac** in the top bar to load a fresh snapshot after updating.
+

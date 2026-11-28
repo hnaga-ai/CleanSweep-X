@@ -6,6 +6,7 @@ export type ModuleId =
   | "privacy";
 
 export type DataSourceMode =
+  | "demo"
   | "unconnected"
   | "browser-folder"
   | "mac-snapshot"
