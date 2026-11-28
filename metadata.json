@@ -1,0 +1,6 @@
+{
+  "name": "CleanSweep X",
+  "description": "AI-powered macOS system cleaner and storage optimizer prototype with Smart Scan, Space Lens, File Finder, App Uninstaller, Privacy Cleaner, Gemini AI Advisor, and Hermes-Agent Server API integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
